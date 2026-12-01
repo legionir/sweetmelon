@@ -56,6 +56,17 @@ an app asks for it; apps that do not use it get no native code at all.
   destinations the Worker answers 502 for (remembered 10 minutes per host:port); `exit: "server"` ignores the Worker;
   `cloudflareFallback: false` turns the fallback off. A refused Worker token never falls back.
 
+### Fixed (`w2rayTunnel`): a dead network path stayed undetected
+- The UDP session WebSocket had no keepalive at all: after a half-open connection (carrier NAT timeout, silent IP
+  change) the UDP relay stayed black until the VPN was restarted by hand. The engine now pings the UDP session too
+  and resets it once the path is dead, so the next datagram builds a fresh session.
+- TCP tunnels are measured with client pings from 20 s of silence (they are also the only keepalive of a Worker
+  link, which never pings) and a tunnel to a w2ray server is closed after 60 s of silence instead of 90 s.
+- Warm tunnels that went silent are no longer handed out to new connections (they used to stall one for a full
+  connect timeout before the retry with a fresh tunnel).
+- A renewed IPv4 address or a changed interface on the same network now also restarts the connections
+  (`onLinkPropertiesChanged`); rotating temporary IPv6 addresses are ignored, they break nothing.
+
 ## [2.6.0]
 
 AI on the device. Three plugins, off unless an app asks for them; the user
