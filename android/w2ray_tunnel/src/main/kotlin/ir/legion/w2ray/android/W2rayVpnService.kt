@@ -397,7 +397,7 @@ class W2rayVpnService : VpnService(), Engine.Events {
             } catch (_: Exception) {
                 null
             }
-            val v4 = lp?.addresses?.filter { it is Inet4Address }?.joinToString(",") { it.hostAddress ?: "" } ?: ""
+            val v4 = lp?.linkAddresses?.mapNotNull { (it.address as? Inet4Address)?.hostAddress }?.joinToString(",") ?: ""
             "$n|${lp?.interfaceName ?: ""}|$v4"
         }.sorted().joinToString(",")
     } catch (e: Exception) {
