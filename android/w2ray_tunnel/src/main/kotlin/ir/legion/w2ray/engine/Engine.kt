@@ -295,7 +295,9 @@ class Engine(
     private fun takeWarm(): Link? {
         while (true) {
             val l = synchronized(warm) { if (warm.isEmpty()) null else warm.removeAt(warm.size - 1) } ?: return null
-            if (l.isFresh && System.currentTimeMillis() - l.createdAt < WARM_MAX_AGE_MS) return l
+            if (l.isFresh && System.currentTimeMillis() - l.createdAt < WARM_MAX_AGE_MS &&
+                System.currentTimeMillis() - l.ws.lastRxMs < WARM_SILENT_MS
+            ) return l
             l.close()
         }
     }
@@ -530,9 +532,12 @@ class Engine(
         val now = System.currentTimeMillis()
         udp.sweep()
 
-        // Ready tunnels that are old or dead go away; they are replaced when the proxy is in use.
+        // Ready tunnels that are old, dead or silent go away; they are replaced when the proxy is in use.
+        // The w2ray server pings every 30 s, so silence beyond WARM_SILENT_MS means a dead path, not an idle one.
         val old = synchronized(warm) {
-            val gone = warm.filter { !it.isFresh || now - it.createdAt >= WARM_MAX_AGE_MS }
+            val gone = warm.filter {
+                !it.isFresh || now - it.createdAt >= WARM_MAX_AGE_MS || now - it.ws.lastRxMs >= WARM_SILENT_MS
+            }
             warm.removeAll(gone.toSet())
             gone
         }
@@ -540,21 +545,24 @@ class Engine(
         if (now - lastDemandMs < DEMAND_WINDOW_MS) topUpAsync()
 
         val ping = cfg.pingIntervalSec * 1000L
-        val dead = maxOf(90_000L, ping * 2)
-        for (s in sessions) {
-            val idle = cfg.idleTimeoutMs
-            if (idle > 0 && now - s.lastActivity > idle) {
-                log('I', "Closing an idle connection")
-                s.close()
-                continue
-            }
-            if (ping > 0) {
+        if (ping > 0) {
+            // The w2ray server pings every 30 s, so 60 s of silence means the path is dead. A Worker sends no
+            // pings of its own; there we stay conservative and lean on our own pings being answered.
+            val dead = if (cfg.isWorker) maxOf(90_000L, ping * 2) else maxOf(60_000L, ping * 2)
+            for (s in sessions) {
+                val idle = cfg.idleTimeoutMs
+                if (idle > 0 && now - s.lastActivity > idle) {
+                    log('I', "Closing an idle connection")
+                    s.close()
+                    continue
+                }
                 val ws = s.link.ws
                 val silent = now - ws.lastRxMs
                 if (silent > dead) {
                     log('W', "Tunnel went silent, closing it")
                     s.close()
-                } else if (silent > ping) {
+                } else if (silent > PING_AFTER_MS) {
+                    // Our own pings: keepalive for the Worker transport and the liveness measurement for both.
                     try {
                         ws.sendPing()
                     } catch (_: Exception) {
@@ -562,6 +570,7 @@ class Engine(
                     }
                 }
             }
+            udp.maintain(now, PING_AFTER_MS, dead)
         }
     }
 
@@ -583,7 +592,11 @@ class Engine(
 
     companion object {
         private const val WARM_MAX_AGE_MS = 40_000L
+        private const val WARM_SILENT_MS = 45_000L
         private const val DEMAND_WINDOW_MS = 60_000L
         private const val WORKER_SKIP_MS = 10 * 60_000L
+
+        /** Silence after which the client pings a tunnel itself (the server pings every 30 s). */
+        internal const val PING_AFTER_MS = 20_000L
     }
 }

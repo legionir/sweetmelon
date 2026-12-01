@@ -408,6 +408,25 @@ class UdpFlowManager internal constructor(private val engine: Engine) {
         mine.forEach { remove(it, notify = true) }
     }
 
+    /** Liveness of the UDP session: ping it when it is quiet, drop it when the path is dead. Called by the engine's upkeep.
+     *  The session WebSocket is not a relay session, so without this a half-open connection would never be noticed. */
+    internal fun maintain(now: Long, pingAfterMs: Long, deadMs: Long) {
+        val l = synchronized(lock) { link } ?: return
+        if (l.dead || !l.ready) return
+        val silent = now - l.ws.lastRxMs
+        when {
+            silent > deadMs -> {
+                engine.logUdp('W', "UDP session went silent, resetting it")
+                l.close()
+            }
+            silent > pingAfterMs -> try {
+                l.ws.sendPing()
+            } catch (_: Exception) {
+                l.close()
+            }
+        }
+    }
+
     /** Called every few seconds: drops idle flows and an unused session. */
     internal fun sweep() {
         val now = System.currentTimeMillis()

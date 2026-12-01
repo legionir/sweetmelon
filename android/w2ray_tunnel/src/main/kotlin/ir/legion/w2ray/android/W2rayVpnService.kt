@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -31,6 +32,7 @@ import ir.legion.w2ray.engine.TunnelException
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.Inet4Address
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.Executors
@@ -366,6 +368,9 @@ class W2rayVpnService : VpnService(), Engine.Events {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = changed(cm)
             override fun onLost(network: Network) = changed(cm)
+
+            // Carriers often renew the address without dropping the network: the old tunnels die half-open.
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed(cm)
         }
         try {
             val rq = NetworkRequest.Builder()
@@ -384,7 +389,17 @@ class W2rayVpnService : VpnService(), Engine.Events {
         cm.allNetworks.filter {
             val c = cm.getNetworkCapabilities(it)
             c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        }.map { it.toString() }.sorted().joinToString(",")
+        }.map { n ->
+            // The interface and the IPv4 addresses count: their change kills the old tunnels. Temporary IPv6
+            // addresses rotate without breaking existing flows, so they are ignored.
+            val lp = try {
+                cm.getLinkProperties(n)
+            } catch (_: Exception) {
+                null
+            }
+            val v4 = lp?.linkAddresses?.mapNotNull { (it.address as? Inet4Address)?.hostAddress }?.joinToString(",") ?: ""
+            "$n|${lp?.interfaceName ?: ""}|$v4"
+        }.sorted().joinToString(",")
     } catch (e: Exception) {
         ""
     }
